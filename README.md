@@ -176,7 +176,8 @@ disc with the wordmark beneath it, overhanging the bar — that collapses into a
 compact row the moment the page moves, wreath and wordmark side by side, disc
 gone, sitting inside the 66px band.
 
-Twelve values drive that, all off `this.state.scrolled`:
+Twelve values drive that. They are CSS variables (`--hb-*` on `.hdr-bar`),
+switched by the `hdr-scrolled` class on `<html>`, not component state:
 
 | | rest | scrolled |
 | --- | --- | --- |
@@ -205,6 +206,22 @@ skip two thirds of the pages.
 
 The badge's `href` is deliberately *not* uniform: the home pages point at `/`
 (the switcher), the inside pages at their own side's home.
+
+### Keeping the scroll smooth
+
+The scroll scripts run every frame, so a small mistake in them is felt on the
+whole page. Before December 2026 they forced up to 128 style passes a frame on
+the home pages; it is 1-2 now. The rules that keep it there:
+
+- **Read first, then write.** In a frame function take every
+  `getBoundingClientRect`, `offsetWidth`, `scrollWidth` or `innerWidth` before
+  setting any style. One read after a write costs a full style pass.
+- **No `setState` from scroll or a timer.** It re-renders the whole page. The
+  header uses a class instead, and resize only re-renders when the *width*
+  changes, because phones fire resize whenever the address bar slides.
+- **Never cancel the wheel.** A non-passive wheel listener makes every scroll
+  wait for scripts.
+- **Skip what is off screen** (the hero fan and the reels rail both do).
 
 ### The footer
 

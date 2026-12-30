@@ -75,6 +75,19 @@ a:hover { color:#B98F3E; }
 .bk-chip:focus-visible, .bk-submit:focus-visible, .bk-input:focus-visible { outline:2px solid #B98F3E; outline-offset:2px; }
 .bk-input:focus { outline:none; border-color:#B98F3E !important; }
 .bk-chip:disabled { cursor:not-allowed; }
+
+/* Header badge: medallion at rest, compact row once the page has moved. Driven
+   by a class on <html> rather than component state, because a state change
+   re-renders the whole page and that froze the first moments of every scroll. */
+.hdr-bar { --hb-size:78px; --hb-word:26px; --hb-slot:78px; --hb-top:12px; --hb-dir:column; --hb-gap:6px;
+  --hb-fill:74%; --hb-align:center; --hb-sub:block; --hb-line:1px solid rgba(201,168,96,.55);
+  --hb-bg:radial-gradient(circle at 50% 34%, #14532D, #0B1F16 78%);
+  --hb-shadow:0 18px 34px -16px rgba(0,0,0,.9), inset 0 0 0 4px rgba(11,31,22,.9); }
+@media (max-width: 1519.98px) { .hdr-bar { --hb-sub:none; } }
+@media (max-width: 859.98px) { .hdr-bar { --hb-size:54px; --hb-word:22px; --hb-slot:54px; --hb-top:10px; } }
+.hdr-scrolled .hdr-bar { --hb-size:40px; --hb-word:22px; --hb-slot:190px; --hb-top:13px; --hb-dir:row; --hb-gap:10px;
+  --hb-fill:100%; --hb-align:flex-start; --hb-sub:none; --hb-line:none; --hb-bg:transparent; --hb-shadow:none; }
+@media (max-width: 859.98px) { .hdr-scrolled .hdr-bar { --hb-size:34px; --hb-word:19px; --hb-slot:150px; --hb-top:14px; } }
 </style>
 <script>
 (function(){
@@ -110,8 +123,23 @@ a:hover { color:#B98F3E; }
     return parts.some(isNaN) ? fallback : parts;
   }
 
+  // Rects are taken once per frame, all of them before the first style write
+  // (see frame). Mixing reads and writes made the browser recompute the page's
+  // styles for every animated layer, every frame.
+  // The viewport width is kept too: on phones, asking for it is itself a read.
+  var tick = 0, steps = 1, last_t = 0, view_w = 1;
+  function rect(el){
+    if (el.__rf !== tick) { el.__rf = tick; el.__rc = el.getBoundingClientRect(); }
+    return el.__rc;
+  }
+  // Louvres and slats spend most of the page fully open or shut.
+  function move(el, v){ if (el.__mv !== v) { el.__mv = v; el.style.transform = v; } }
+  // Share of the remaining distance to cover this frame. Scaled by elapsed time,
+  // so the glide is as long on a 120Hz phone, or after a dropped frame, as at 60.
+  function ease(el, k){ return 1 - Math.pow(1 - k, steps * (el.__twice ? 2 : 1)); }
+
   function sectionProgress(sec, vh){
-    var r = sec.getBoundingClientRect();
+    var r = rect(sec);
     var travel = r.height - vh;
     if (travel <= 0) {
       // Section shorter than the viewport: ramp across its own height instead.
@@ -126,12 +154,12 @@ a:hover { color:#B98F3E; }
     var gx = parseFloat(el.getAttribute('data-gx'));
     var gr = parseFloat(el.getAttribute('data-gr'));
     if (!isNaN(gy) || !isNaN(gx) || !isNaN(gr)) {
-      var r = el.getBoundingClientRect();
+      var r = rect(el);
       var prev_y = el.__ty || 0, prev_x = el.__tx || 0;
       // Subtract the offset already applied, so the reading is the untransformed
       // position and the value cannot drift frame over frame.
       var mid = (r.top - prev_y) + r.height / 2 - vh / 2;
-      var mid_x = (r.left - prev_x) + r.width / 2 - (window.innerWidth || 1) / 2;
+      var mid_x = (r.left - prev_x) + r.width / 2 - view_w / 2;
       var ty_to = isNaN(gy) ? 0 : -mid * gy;
       var tx_to = isNaN(gx) ? 0 : -mid_x * gx;
       // Chase the target rather than snapping to it, the same way the arch and
@@ -146,8 +174,8 @@ a:hover { color:#B98F3E; }
       // value: otherwise every layer would visibly slide into place on load.
       if (el.__ty == null) el.__ty = ty_to;
       if (el.__tx == null) el.__tx = tx_to;
-      el.__ty += (ty_to - el.__ty) * 0.13;
-      el.__tx += (tx_to - el.__tx) * 0.13;
+      el.__ty += (ty_to - el.__ty) * ease(el, 0.13);
+      el.__tx += (tx_to - el.__tx) * ease(el, 0.13);
       t += 'translate3d(' + el.__tx.toFixed(1) + 'px,' + el.__ty.toFixed(1) + 'px,0) ';
       if (!isNaN(gr)) t += 'rotate(' + (-mid / vh * gr).toFixed(2) + 'deg) ';
     }
@@ -170,8 +198,8 @@ a:hover { color:#B98F3E; }
     var ghc = nums(el, 'data-gherocopy', null);
     if (ghc) {
       var hp = el.parentNode;
-      var hr = (hp && hp.getBoundingClientRect) ? hp.getBoundingClientRect()
-                                                : el.getBoundingClientRect();
+      var hr = (hp && hp.getBoundingClientRect) ? rect(hp)
+                                                : rect(el);
       var q5 = clamp(-hr.top / (vh * (ghc[1] || 0.55)), 0, 1);
       // Smoothstep, so it eases away instead of tracking the wheel one to one.
       var e5 = q5 * q5 * (3 - 2 * q5);
@@ -200,7 +228,7 @@ a:hover { color:#B98F3E; }
       if (gexp) {
         var e = clamp((p - gexp[0]) / (gexp[1] - gexp[0]), 0, 1);
         e = e * e * (3 - 2 * e);
-        var vw2 = window.innerWidth || 1;
+        var vw2 = view_w;
         // Under 900px the copy is re-anchored below the clip rather than beside
         // it (see the media query). A 310x551 arch sitting dead centre runs
         // straight through that text, so on narrow screens the arch starts
@@ -244,9 +272,9 @@ a:hover { color:#B98F3E; }
     // right rather than centred. The travel now ends on the row's own centre.
     var gsx = el.getAttribute('data-gsnapx');
     if (gsx != null && el.children.length > 1) {
-      var rs = el.getBoundingClientRect();
-      var b0 = el.children[0].getBoundingClientRect();
-      var b1 = el.children[1].getBoundingClientRect();
+      var rs = rect(el);
+      var b0 = rect(el.children[0]);
+      var b1 = rect(el.children[1]);
       // Measured from the live layout, so the gap/width clamps are not restated
       // here. A pure translate cancels out of the difference and out of width.
       var pitch = (b1.left - b0.left) || 1;
@@ -256,7 +284,7 @@ a:hover { color:#B98F3E; }
       if (content_w < rs.width - 8) {
         // The row carries its own left padding, so the first bubble does not
         // start at the content edge; without it the rest sits a few px right.
-        var pad_l = parseFloat(getComputedStyle(el).paddingLeft) || 0;
+        var pad_l = el.__pad || 0;
         // Resting place: the whole group of bubbles on the centre line.
         var mid_x = rs.width / 2 - (pad_l + content_w / 2);
         // Same timing as the arch above — in from the bottom of the screen,
@@ -269,7 +297,7 @@ a:hover { color:#B98F3E; }
         // Damped like the arch: a wheel notch moves the row a long way in one
         // frame, and easing toward the target turns that step into a glide.
         if (el.__snapx == null) el.__snapx = tx2;
-        el.__snapx += (tx2 - el.__snapx) * 0.075;
+        el.__snapx += (tx2 - el.__snapx) * ease(el, 0.075);
         el.style.willChange = 'transform';
         el.style.transform = 'translateX(' + el.__snapx.toFixed(1) + 'px)';
       } else {
@@ -295,7 +323,7 @@ a:hover { color:#B98F3E; }
     // that is what caps the start at a clean half-width dome.
     var ga = nums(el, 'data-garch', null);
     if (ga) {
-      var rg = el.getBoundingClientRect();
+      var rg = rect(el);
       // Hold the half circle until the dome is big enough to read, then flatten.
       // Two earlier versions got this wrong. At 1.05vh the travel started above
       // the fold, so the arch was collapsing before anyone could see it. At
@@ -314,8 +342,8 @@ a:hover { color:#B98F3E; }
       // target spreads a jump over ~12 frames, and the dome keeps gliding for a
       // moment after the scroll stops — which is what reads as slow and smooth.
       if (el.__arch == null) el.__arch = arch_to;
-      el.__arch += (arch_to - el.__arch) * 0.075;
-      var arch_px = (el.__arch / 100 * (window.innerWidth || 1)).toFixed(1);
+      el.__arch += (arch_to - el.__arch) * ease(el, 0.075);
+      var arch_px = (el.__arch / 100 * view_w).toFixed(1);
       el.style.borderRadius = arch_px + 'px ' + arch_px + 'px 0 0';
     }
 
@@ -341,14 +369,14 @@ a:hover { color:#B98F3E; }
         el.__slats = bars;
       }
       var list = el.__slats;
-      var rb = el.getBoundingClientRect();
+      var rb = rect(el);
       var open_from = vh * 1.02, open_to = vh * 0.12;
       var q = clamp((open_from - rb.top) / (open_from - open_to), 0, 1);
       var slat_span = 0.6, slat_stagger = 0.24;
       for (var qi = 0; qi < list.length; qi++) {
         var slat_start = (qi / list.length) * slat_stagger;
         var t2 = clamp((q - slat_start) / slat_span, 0, 1);
-        list[qi].style.transform = 'scaleX(' + (1 - t2).toFixed(4) + ')';
+        move(list[qi], 'scaleX(' + (1 - t2).toFixed(4) + ')');
       }
     }
 
@@ -363,7 +391,7 @@ a:hover { color:#B98F3E; }
       if (!el.__blinds) {
         // Fewer, wider louvres on small screens: at phone width 52 of them are
         // under 8px each, and the swing is too small to read as depth.
-        var vw3 = window.innerWidth || 1;
+        var vw3 = view_w;
         var want = vw3 < 700 ? Math.round(blind_n * 0.46)
                  : vw3 < 1100 ? Math.round(blind_n * 0.68)
                  : blind_n;
@@ -390,7 +418,7 @@ a:hover { color:#B98F3E; }
         el.__blinds = louvres;
       }
       var bl = el.__blinds;
-      var rc = el.getBoundingClientRect();
+      var rc = rect(el);
       // The arch panel below starts only 14vh under the hero, so it climbs the
       // screen quickly. Shut the louvres well inside half a viewport: on a
       // longer ramp the panel has already covered them by the time the last one
@@ -401,7 +429,7 @@ a:hover { color:#B98F3E; }
         var b_start = (ci / bl.length) * blind_stagger;
         var t3 = clamp((qb - b_start) / blind_span, 0, 1);
         t3 = 1 - Math.pow(1 - t3, 3);
-        bl[ci].style.transform = 'perspective(760px) rotateY(' + (-90 * (1 - t3)).toFixed(2) + 'deg)';
+        move(bl[ci], 'perspective(760px) rotateY(' + (-90 * (1 - t3)).toFixed(2) + 'deg)');
       }
     }
     if (t) el.style.transform = t.trim();
@@ -462,19 +490,42 @@ a:hover { color:#B98F3E; }
     prime_videos();
     rewind_videos(vh);
     try {
+      var now_t = performance.now();
+      steps = last_t ? clamp((now_t - last_t) / 16.67, 0, 6) : 1;
+      last_t = now_t;
+      tick++;
+      view_w = window.innerWidth || 1;
       var secs = document.querySelectorAll('[data-gsection]');
+      var jobs = [], n;
       for (var i = 0; i < secs.length; i++) {
-        var p = sectionProgress(secs[i], vh);
-        secs[i].__p = p;
+        secs[i].__p = sectionProgress(secs[i], vh);
         var kids = secs[i].querySelectorAll('[data-gs],[data-gw],[data-go],[data-garch],[data-gslats],[data-gblinds],[data-gsnapx],[data-gexpand],[data-gfadeout],[data-gherocopy]');
-        for (var j = 0; j < kids.length; j++) apply(kids[j], vh, p);
+        for (var j = 0; j < kids.length; j++) {
+          // A layer that also drifts used to be run twice a frame; it runs once
+          // now, at double the easing, which moves it exactly as before.
+          kids[j].__twice = kids[j].matches('[data-gy],[data-gx],[data-gr]');
+          kids[j].__job = tick;
+          jobs.push([kids[j], secs[i].__p]);
+        }
       }
       var drift = document.querySelectorAll('[data-gy],[data-gx],[data-gr]');
       for (var k = 0; k < drift.length; k++) {
-        var el = drift[k];
-        var host = el.closest ? el.closest('[data-gsection]') : null;
-        apply(el, vh, host ? host.__p : null);
+        if (drift[k].__job === tick) continue;
+        var host = drift[k].closest ? drift[k].closest('[data-gsection]') : null;
+        jobs.push([drift[k], host ? host.__p : null]);
       }
+      // Read everything...
+      for (n = 0; n < jobs.length; n++) {
+        var el = jobs[n][0];
+        rect(el);
+        if (el.hasAttribute('data-gherocopy') && el.parentNode) rect(el.parentNode);
+        if (el.hasAttribute('data-gsnapx') && el.children.length > 1) {
+          rect(el.children[0]); rect(el.children[1]);
+          el.__pad = parseFloat(getComputedStyle(el).paddingLeft) || 0;
+        }
+      }
+      // ...then write.
+      for (n = 0; n < jobs.length; n++) apply(jobs[n][0], vh, jobs[n][1]);
     } catch (e) {}
   }
   function loop(){ frame(); requestAnimationFrame(loop); }
@@ -487,7 +538,7 @@ a:hover { color:#B98F3E; }
 
 <div style="min-height:100vh; background:#F6F1E6; overflow-x:clip;">
 
-  <div data-screen-label="Header" style="position:fixed; top:0; left:0; right:0; z-index:60; background:rgba(11,31,22,.9); backdrop-filter:blur(10px); border-bottom:1px solid rgba(201,168,96,.25); overflow:visible;">
+  <div data-screen-label="Header" class="hdr-bar" style="position:fixed; top:0; left:0; right:0; z-index:60; background:rgba(11,31,22,.95); border-bottom:1px solid rgba(201,168,96,.25); overflow:visible;">
     <!-- The badge overhangs the band, so its wordmark would otherwise sit on
          the page's own photograph. This carries the band's colour down behind
          the overhang and fades out, giving the script a ground on every page. -->
@@ -882,12 +933,14 @@ function lookup(props) {
 }
 
 class Component extends DCLogic {
-  state = { vw: typeof window !== 'undefined' ? window.innerWidth : 1280, scrolled: false, menuOpen: false,
+  state = { vw: typeof window !== 'undefined' ? window.innerWidth : 1280, menuOpen: false,
     day: null, time: null, name: '', phone: '', phoneTouched: false, tried: false, sentHref: '', sent: false,
     faq: 0, lb: null, tick: 0 };
   componentDidMount() {
-    this._navResize = () => this.setState({ vw: window.innerWidth, menuOpen: false });
-    this._navScroll = () => { const past = (window.scrollY || 0) > 90; if (past !== this.state.scrolled) this.setState({ scrolled: past }); };
+    // Phones fire resize each time the address bar slides in or out, i.e. in
+    // the middle of a scroll. Only a change of width needs a re-render.
+    this._navResize = () => { if (window.innerWidth !== this.state.vw) this.setState({ vw: window.innerWidth, menuOpen: false }); };
+    this._navScroll = () => { const past = (window.scrollY || 0) > 90; document.documentElement.classList.toggle('hdr-scrolled', past); };
     window.addEventListener('resize', this._navResize);
     window.addEventListener('scroll', this._navScroll, { passive: true });
     this._navScroll();
@@ -934,23 +987,23 @@ class Component extends DCLogic {
       burgerShow: vw < 1280 ? 'flex' : 'none',
       menuShow: this.state.menuOpen && vw < 1280 ? 'flex' : 'none',
       toggleMenu: () => this.setState({ menuOpen: !this.state.menuOpen }),
-      badgeSlotW: this.state.scrolled ? (vw < 860 ? '150px' : '190px') : (vw < 860 ? '54px' : '78px'),
+      badgeSlotW: 'var(--hb-slot)',
       // The header badge, identical to the two home pages: a medallion at rest
       // that collapses into a compact row once the page moves, so the bar reads
       // the same everywhere. Sizes, gaps and the disc all animate together.
-      badgeSize: this.state.scrolled ? (vw < 860 ? '34px' : '40px') : (vw < 860 ? '54px' : '78px'),
-      badgeWordSize: this.state.scrolled ? (vw < 860 ? '19px' : '22px') : (vw < 860 ? '22px' : '26px'),
-      badgeDir: this.state.scrolled ? 'row' : 'column',
-      badgeGap: this.state.scrolled ? '10px' : '6px',
-      badgeMarkFill: this.state.scrolled ? '100%' : '74%',
-      badgeWordAlign: this.state.scrolled ? 'flex-start' : 'center',
+      badgeSize: 'var(--hb-size)',
+      badgeWordSize: 'var(--hb-word)',
+      badgeDir: 'var(--hb-dir)',
+      badgeGap: 'var(--hb-gap)',
+      badgeMarkFill: 'var(--hb-fill)',
+      badgeWordAlign: 'var(--hb-align)',
       badgeWordOpacity: ((vw < 860) && this.state.menuOpen) ? 0 : 1,
       badgeSubSize: 'var(--fs-xxs)',
-      badgeTop: this.state.scrolled ? (vw < 860 ? '14px' : '13px') : (vw < 860 ? '10px' : '12px'),
-      badgeCircleBg: this.state.scrolled ? 'transparent' : 'radial-gradient(circle at 50% 34%, #14532D, #0B1F16 78%)',
-      badgeCircleBorder: this.state.scrolled ? 'none' : '1px solid rgba(201,168,96,.55)',
-      badgeCircleShadow: this.state.scrolled ? 'none' : '0 18px 34px -16px rgba(0,0,0,.9), inset 0 0 0 4px rgba(11,31,22,.9)',
-      badgeSubShow: (this.state.scrolled || vw < 1520) ? 'none' : 'block',  // the subtitle widens the badge; drop it on narrower desktops so the links keep their clearance
+      badgeTop: 'var(--hb-top)',
+      badgeCircleBg: 'var(--hb-bg)',
+      badgeCircleBorder: 'var(--hb-line)',
+      badgeCircleShadow: 'var(--hb-shadow)',
+      badgeSubShow: 'var(--hb-sub)',
       waLabel: vw < 860 ? 'BOOK' : 'WHATSAPP',
       whatsapp: wa, hoursLabel: E.hours[SIDE].label,
     };
